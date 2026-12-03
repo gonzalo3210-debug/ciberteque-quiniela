@@ -4,6 +4,11 @@ import { usePosiciones } from '@/hooks/usePosiciones'
 import { useInsigniasRanking } from '@/hooks/useInsignias'
 import IconosInsignias from '@/components/IconosInsignias'
 import { calcularProyeccion } from '@/lib/proyeccion'
+import { useCeremoniaSorteo } from '@/hooks/useCeremoniaSorteo'
+import {
+  prepararCaminoFinal,
+  ticketsEliminadosCamino,
+} from '@/lib/caminoFinal'
 import { marcarEmpates } from '@/lib/empates'
 import { useReacciones } from '@/hooks/useReacciones'
 import { usePerfilUsuario } from '@/hooks/usePerfilUsuario'
@@ -437,6 +442,42 @@ export default function Posiciones() {
     recargarDatos
   } = usePosiciones()
 
+  // 🎲 EL CAMINO DEL SORTEO, para el ranking: el «En Juego» del
+  // bombo salía solo de la marca manual del árbitro (puntos < 0),
+  // así que un pase cuyo equipo ya cayó en la cancha (perdió su
+  // llave de cuartos, semifinal…) se seguía viendo vivo. Aquí se
+  // derivan los caídos con la MISMA tubería del tablero «Camino a
+  // la final» (prepararCaminoFinal): el estado es uno solo para
+  // todas las vistas. El hook no trabaja fuera del sorteo.
+  const ceremoniaSorteo = useCeremoniaSorteo(quinielaActiva)
+  const {
+    realizado: ceremoniaRealizada,
+    asignaciones: ceremoniaAsignaciones,
+    partidos: ceremoniaPartidos,
+    siembra: ceremoniaSiembra,
+    equiposBombo: ceremoniaEquiposBombo,
+  } = ceremoniaSorteo
+  const eliminadosCamino = useMemo(() => {
+    if (quinielaActiva?.modalidad !== 'sorteo' || !ceremoniaRealizada) {
+      return new Set<string>()
+    }
+    const { camino } = prepararCaminoFinal({
+      asignaciones: ceremoniaAsignaciones,
+      partidos: ceremoniaPartidos,
+      siembra: ceremoniaSiembra,
+      ordenBombo: ceremoniaEquiposBombo.map((e) => e.nombre),
+      cantidadEquipos: ceremoniaEquiposBombo.length,
+    })
+    return ticketsEliminadosCamino(camino)
+  }, [
+    quinielaActiva,
+    ceremoniaRealizada,
+    ceremoniaAsignaciones,
+    ceremoniaPartidos,
+    ceremoniaSiembra,
+    ceremoniaEquiposBombo,
+  ])
+
   const { enviarReaccion, enviando } = useReacciones();
 
   // 🏅 Insignias de todos los jugadores (historial cerrado del Club,
@@ -653,7 +694,20 @@ export default function Posiciones() {
   const esPromo = quinielaActiva.tipo_premiacion?.toLowerCase().includes('promo')
 
   // 🚀 APLICAR ORDENAMIENTO CORRECTO AL RANKING PRINCIPAL
-  const rankingProcesado = aplicarReglasRanking(quinielaActiva.ranking, esFaseRegistro, esSorteo, quinielaActiva.tipo_premiacion);
+  // En el sorteo, los caídos según el camino se marcan ANTES de
+  // ordenar: así bajan al fondo del bombo y se pintan apagados con
+  // su «Eliminado», igual que en el tablero. La marca manual del
+  // árbitro (puntos < 0) se respeta tal cual: esto solo AGREGA a
+  // los que cayeron en la cancha y aún no traían la marca.
+  const rankingBase =
+    esSorteo && eliminadosCamino.size > 0
+      ? quinielaActiva.ranking.map((jugador: any) =>
+          eliminadosCamino.has(jugador.id) && !jugador.estaEliminado
+            ? { ...jugador, estaEliminado: true }
+            : jugador
+        )
+      : quinielaActiva.ranking
+  const rankingProcesado = aplicarReglasRanking(rankingBase, esFaseRegistro, esSorteo, quinielaActiva.tipo_premiacion);
 
   const rankingFiltrado = rankingProcesado.filter((jugador: any) => 
     jugador.nombre.toLowerCase().includes(busqueda.toLowerCase())

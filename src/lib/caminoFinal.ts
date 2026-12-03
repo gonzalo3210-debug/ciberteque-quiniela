@@ -931,6 +931,86 @@ export function detectarCambiosCamino(
   return cambios;
 }
 
+// ---------- El camino desde los datos crudos (tubería compartida) ----------
+
+/**
+ * La siembra en la forma mínima que la tubería necesita (la
+ * resuelta por useCeremoniaSorteo la cumple tal cual).
+ */
+export interface SiembraParaCamino {
+  orden?: string[] | null;
+  posiciones?: Map<string, number> | null;
+}
+
+/** Todo lo que la tubería del camino produce de una sola pasada. */
+export interface CaminoDesdeDatos {
+  camino: CaminoFinal;
+  /** La alberca ya sin partidos repetidos (ver deduplicarPartidosCamino). */
+  partidosUnicos: PartidoCamino[];
+  /** Un partido decisivo por llave (ver colapsarIdaVuelta). */
+  partidosEfectivos: PartidoCamino[];
+  /** Posición de siembra por nombre normalizado (o null si no hay orden). */
+  posicionesEfectivas: Map<string, number> | null;
+  /** El orden de siembra efectivo: el de la tabla o el guardado. */
+  ordenEfectivo: string[] | undefined;
+}
+
+/**
+ * LA tubería del camino, compartida por TODAS las vistas del
+ * sorteo (el tablero de Cartelera/Mis Jugadas y el ranking con su
+ * bombo de asignaciones): deduplica la alberca, colapsa las llaves
+ * a ida y vuelta con la siembra y deriva el estado de cada pase
+ * con calcularCaminoFinal. Que viva aquí, y no copiada por vista,
+ * es lo que garantiza que un equipo caído se vea caído en todas
+ * partes con la MISMA regla: nada de estados paralelos por vista.
+ */
+export function prepararCaminoFinal(datos: {
+  asignaciones: AsignacionSorteo[];
+  partidos: PartidoCamino[];
+  siembra?: SiembraParaCamino | null;
+  ordenBombo?: string[];
+  cantidadEquipos?: number;
+}): CaminoDesdeDatos {
+  const { asignaciones, partidos, siembra, ordenBombo } = datos;
+  const cantidad =
+    datos.cantidadEquipos && datos.cantidadEquipos > 0
+      ? datos.cantidadEquipos
+      : undefined;
+  const ordenEfectivo = siembra?.orden ?? ordenBombo;
+  const posicionesEfectivas: Map<string, number> | null =
+    siembra?.posiciones ??
+    (ordenEfectivo
+      ? new Map(
+          ordenEfectivo.map((n, i) => [normalizarNombreEquipo(n), i + 1])
+        )
+      : null);
+  const partidosUnicos = deduplicarPartidosCamino(partidos);
+  const partidosEfectivos = colapsarIdaVuelta(partidosUnicos, {
+    posicionesSiembra: posicionesEfectivas,
+    cantidadEquipos: cantidad,
+  });
+  const camino = calcularCaminoFinal(asignaciones, partidosEfectivos, cantidad);
+  return {
+    camino,
+    partidosUnicos,
+    partidosEfectivos,
+    posicionesEfectivas,
+    ordenEfectivo,
+  };
+}
+
+/**
+ * Los ticketId de los pases que el camino marca ELIMINADOS: la
+ * respuesta única a «¿este pase ya cayó?» para cualquier vista.
+ */
+export function ticketsEliminadosCamino(camino: CaminoFinal): Set<string> {
+  return new Set(
+    camino.pases
+      .filter((e) => e.estado === 'eliminado')
+      .map((e) => e.pase.ticketId)
+  );
+}
+
 // ---------- Las llaves del cuadro (presentación en bracket) -----------------
 
 /** Un lado de una llave: un equipo y los pases que lo tienen. */

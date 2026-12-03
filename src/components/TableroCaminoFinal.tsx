@@ -37,11 +37,9 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  calcularCaminoFinal,
   calcularLlavesCamino,
-  colapsarIdaVuelta,
-  deduplicarPartidosCamino,
   detectarCambiosCamino,
+  prepararCaminoFinal,
   fotoCamino,
   infoLlaveCamino,
   normalizarNombreEquipo,
@@ -478,52 +476,25 @@ export default function TableroCaminoFinal({
   ordenBombo,
   siembra,
 }: TableroCaminoFinalProps) {
-  // Posiciones de siembra para el desempate por global: las de la
-  // tabla si se resolvió; si no, las del orden efectivo (guardado).
-  const ordenEfectivo = siembra?.orden ?? ordenBombo
-  const posicionesEfectivas = useMemo(() => {
-    if (siembra?.posiciones) return siembra.posiciones
-    if (!ordenEfectivo) return null
-    return new Map(
-      ordenEfectivo.map((n, i) => [normalizarNombreEquipo(n), i + 1])
+  // LA tubería compartida del camino (prepararCaminoFinal en
+  // caminoFinal.ts): deduplica la alberca del hook (el mismo
+  // partido real repetido en varias quinielas), colapsa las llaves
+  // a ida y vuelta con la siembra (global; empate = mejor
+  // posición) y deriva el estado de cada pase. Es la MISMA que
+  // usa el ranking del sorteo, para que un pase se vea vivo o
+  // caído igual en todas las vistas.
+  const { camino, partidosUnicos, partidosEfectivos, ordenEfectivo } =
+    useMemo(
+      () =>
+        prepararCaminoFinal({
+          asignaciones,
+          partidos,
+          siembra,
+          ordenBombo,
+          cantidadEquipos,
+        }),
+      [asignaciones, partidos, siembra, ordenBombo, cantidadEquipos]
     )
-  }, [siembra, ordenEfectivo])
-
-  // La alberca del hook repite el mismo partido real en varias
-  // quinielas (renglones distintos, a veces con marcadores
-  // distintos): se deduplica UNA vez aquí y esa lista alimenta
-  // tanto el colapso como las tarjetas de las llaves.
-  const partidosUnicos = useMemo(
-    () => deduplicarPartidosCamino(partidos),
-    [partidos]
-  )
-
-  // La liguilla es a ida y vuelta: el cuadro se colapsa a un
-  // partido decisivo por llave (global; empate = mejor posición)
-  // antes de derivar estados y llaves.
-  const partidosEfectivos = useMemo(
-    () =>
-      colapsarIdaVuelta(partidosUnicos, {
-        posicionesSiembra: posicionesEfectivas,
-        cantidadEquipos:
-          cantidadEquipos && cantidadEquipos > 0
-            ? cantidadEquipos
-            : undefined,
-      }),
-    [partidosUnicos, posicionesEfectivas, cantidadEquipos]
-  )
-
-  const camino = useMemo(
-    () =>
-      calcularCaminoFinal(
-        asignaciones,
-        partidosEfectivos,
-        cantidadEquipos && cantidadEquipos > 0
-          ? cantidadEquipos
-          : undefined
-      ),
-    [asignaciones, partidosEfectivos, cantidadEquipos]
-  )
 
   // La siembra efectiva: la de la tabla si se resolvió; si no, el
   // orden guardado (marcado, para avisar en vez de callar).

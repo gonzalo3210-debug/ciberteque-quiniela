@@ -1,8 +1,13 @@
 'use client'
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { marcarEmpates } from '@/lib/empates';
 import { totalGolesEfectivo } from '@/lib/proyeccion';
+import { useCeremoniaSorteo } from '@/hooks/useCeremoniaSorteo';
+import {
+  prepararCaminoFinal,
+  ticketsEliminadosCamino,
+} from '@/lib/caminoFinal';
 
 export default function RankingPublico() {
   const [cargando, setCargando] = useState(true);
@@ -27,6 +32,43 @@ export default function RankingPublico() {
   useEffect(() => {
     cargarTorneos();
   }, []);
+
+  // 🎲 LOS CAÍDOS DEL SORTEO, según el camino: en esta página el
+  // «eliminado» salía solo de la marca manual (puntos < 0), así
+  // que un jugador cuyo equipo ya perdió su llave en la cancha se
+  // veía vivo. Se derivan con la MISMA tubería del tablero
+  // «Camino a la final» (prepararCaminoFinal), igual que en el
+  // ranking de la app: un solo estado para todas las vistas.
+  const quinielaTab =
+    quinielasDisponibles.find(q => q.id === tabActivaId) || null;
+  const ceremoniaSorteo = useCeremoniaSorteo(quinielaTab);
+  const {
+    realizado: ceremoniaRealizada,
+    asignaciones: ceremoniaAsignaciones,
+    partidos: ceremoniaPartidos,
+    siembra: ceremoniaSiembra,
+    equiposBombo: ceremoniaEquiposBombo,
+  } = ceremoniaSorteo;
+  const eliminadosCamino = useMemo(() => {
+    if (quinielaTab?.modalidad !== 'sorteo' || !ceremoniaRealizada) {
+      return new Set<string>();
+    }
+    const { camino } = prepararCaminoFinal({
+      asignaciones: ceremoniaAsignaciones,
+      partidos: ceremoniaPartidos,
+      siembra: ceremoniaSiembra,
+      ordenBombo: ceremoniaEquiposBombo.map((e) => e.nombre),
+      cantidadEquipos: ceremoniaEquiposBombo.length,
+    });
+    return ticketsEliminadosCamino(camino);
+  }, [
+    quinielaTab,
+    ceremoniaRealizada,
+    ceremoniaAsignaciones,
+    ceremoniaPartidos,
+    ceremoniaSiembra,
+    ceremoniaEquiposBombo,
+  ]);
 
   const cargarTorneos = async () => {
     setCargando(true);
@@ -259,7 +301,24 @@ export default function RankingPublico() {
     }
   };
 
-  const rankingFiltrado = ranking.filter(jugador => 
+  // En el sorteo se agregan los caídos del camino a los de la
+  // marca manual: bajan al fondo (orden estable, como al cargar)
+  // y se renumeran las posiciones, que en sorteo son correlativas.
+  const rankingConCamino = (() => {
+    if (quinielaTab?.modalidad !== 'sorteo' || eliminadosCamino.size === 0) {
+      return ranking;
+    }
+    const marcados = ranking.map(j =>
+      eliminadosCamino.has(j.id) && !j.estaEliminado
+        ? { ...j, estaEliminado: true }
+        : j
+    );
+    const vivos = marcados.filter(j => !j.estaEliminado);
+    const caidos = marcados.filter(j => j.estaEliminado);
+    return [...vivos, ...caidos].map((j, i) => ({ ...j, posicion: i + 1 }));
+  })();
+
+  const rankingFiltrado = rankingConCamino.filter(jugador =>
     jugador.nombre.toLowerCase().includes(busqueda.toLowerCase())
   );
   
