@@ -40,6 +40,7 @@ import {
   calcularCaminoFinal,
   calcularLlavesCamino,
   colapsarIdaVuelta,
+  deduplicarPartidosCamino,
   detectarCambiosCamino,
   fotoCamino,
   infoLlaveCamino,
@@ -488,19 +489,28 @@ export default function TableroCaminoFinal({
     )
   }, [siembra, ordenEfectivo])
 
+  // La alberca del hook repite el mismo partido real en varias
+  // quinielas (renglones distintos, a veces con marcadores
+  // distintos): se deduplica UNA vez aquí y esa lista alimenta
+  // tanto el colapso como las tarjetas de las llaves.
+  const partidosUnicos = useMemo(
+    () => deduplicarPartidosCamino(partidos),
+    [partidos]
+  )
+
   // La liguilla es a ida y vuelta: el cuadro se colapsa a un
   // partido decisivo por llave (global; empate = mejor posición)
   // antes de derivar estados y llaves.
   const partidosEfectivos = useMemo(
     () =>
-      colapsarIdaVuelta(partidos, {
+      colapsarIdaVuelta(partidosUnicos, {
         posicionesSiembra: posicionesEfectivas,
         cantidadEquipos:
           cantidadEquipos && cantidadEquipos > 0
             ? cantidadEquipos
             : undefined,
       }),
-    [partidos, posicionesEfectivas, cantidadEquipos]
+    [partidosUnicos, posicionesEfectivas, cantidadEquipos]
   )
 
   const camino = useMemo(
@@ -719,7 +729,7 @@ export default function TableroCaminoFinal({
                     llave={llave}
                     usuarioActivoId={usuarioActivoId}
                     cambios={cambios}
-                    partidos={partidos}
+                    partidos={partidosUnicos}
                   />
                 ))}
                 {sueltas.length > 0 &&

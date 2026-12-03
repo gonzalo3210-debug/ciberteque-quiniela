@@ -92,6 +92,17 @@ export interface PartidoCamino {
    * aún no: sirve para pintar el marcador global en el tablero.
    */
   ida?: { golesLocal: number; golesVisitante: number } | null;
+  /**
+   * Prioridad del renglón al deduplicar partidos repetidos (ver
+   * deduplicarPartidosCamino): la alberca del cuadro junta el MISMO
+   * partido real desde varias quinielas, a veces con marcadores
+   * distintos, y hay que quedarse con un solo renglón. Número MENOR
+   * = manda (0 = el renglón vive en la propia quiniela de sorteo
+   * que se está viendo; 1 = renglón ajeno, de otra quiniela). Lo
+   * marca quien arma la alberca (useCeremoniaSorteo); sin marca, el
+   * renglón queda con la prioridad más baja.
+   */
+  prioridad?: number;
 }
 
 export type EstadoCamino = 'vivo' | 'eliminado' | 'campeon';
@@ -502,6 +513,65 @@ function porFecha(partidos: PartidoCamino[]): PartidoCamino[] {
     .map((x) => x.p);
 }
 
+/** Clave de la pareja de un partido, sin importar quién es local. */
+function claveParejaCamino(p: PartidoCamino): string {
+  return [
+    normalizarNombreEquipo(p.equipoLocal),
+    normalizarNombreEquipo(p.equipoVisitante),
+  ]
+    .sort()
+    .join('|');
+}
+
+/**
+ * Quita los partidos REPETIDOS de la alberca del cuadro.
+ *
+ * La alberca (useCeremoniaSorteo) junta los partidos de TODAS las
+ * quinielas donde se enfrentan dos equipos del bombo, deduplicando
+ * solo por id de renglón: el MISMO partido real vive como renglones
+ * distintos en la quiniela semanal, en la de sorteo y hasta en la
+ * otra sala de sorteo, a veces con marcadores distintos (cada
+ * quiniela capturó el suyo). Sin esta deduplicación, una pareja
+ * junta 3-4 "partidos", el colapso a ida y vuelta nunca la reconoce
+ * como llave y el camino cuenta victorias y caídas de más.
+ *
+ * Dos renglones son el mismo partido real si coinciden la PAREJA
+ * (sin importar la localía) y la FECHA/HORA exacta. Del grupo
+ * repetido se conserva UN renglón: el de mayor prioridad (campo
+ * `prioridad`, número menor manda: el de la propia quiniela de
+ * sorteo que se está viendo le gana a los ajenos); a igual
+ * prioridad, el primero en el orden recibido (estable). Los
+ * renglones SIN fecha no se deduplican: sin fecha no hay forma de
+ * asegurar que dos renglones sean el mismo partido y no la ida y
+ * la vuelta. La salida viene en orden cronológico, como todo en
+ * este módulo. Es idempotente: deduplicar lo ya deduplicado no
+ * cambia nada.
+ */
+export function deduplicarPartidosCamino(
+  partidos: PartidoCamino[]
+): PartidoCamino[] {
+  const ganadores = new Map<string, PartidoCamino>();
+  const sinFecha: PartidoCamino[] = [];
+  for (const p of partidos) {
+    const t = tiempoDe(p);
+    if (!Number.isFinite(t)) {
+      sinFecha.push(p);
+      continue;
+    }
+    const clave = `${claveParejaCamino(p)}@${t}`;
+    const actual = ganadores.get(clave);
+    if (!actual) {
+      ganadores.set(clave, p);
+      continue;
+    }
+    const prioridadNueva = p.prioridad ?? Number.POSITIVE_INFINITY;
+    const prioridadActual = actual.prioridad ?? Number.POSITIVE_INFINITY;
+    if (prioridadNueva < prioridadActual) ganadores.set(clave, p);
+    // A igual prioridad manda el primero recibido (orden estable).
+  }
+  return porFecha([...ganadores.values(), ...sinFecha]);
+}
+
 /**
  * Colapsa las llaves a IDA Y VUELTA de la liguilla en la forma que
  * el camino entiende: UN partido decisivo por llave.
@@ -531,12 +601,27 @@ function porFecha(partidos: PartidoCamino[]): PartidoCamino[] {
  * el camino las trata como siempre. Los partidos se agrupan por
  * pareja sin importar de qué quiniela vengan (quien llama ya
  * filtró los de la liguilla).
+ *
+ * La entrada se DEDUPLICA primero (deduplicarPartidosCamino): la
+ * alberca trae el mismo partido real repetido desde varias
+ * quinielas. Y si aun así una pareja conserva MÁS de dos partidos
+ * con fechas distintas — el global de la llave cargado como
+ * partido extra en las salas de sorteo, o la vuelta repetida con
+ * otra fecha en otra quiniela — mandan los DOS PRIMEROS
+ * cronológicos como la ida y la vuelta, y los extra se ignoran.
+ * Suposición: en este cuadro ninguna pareja se repite en dos
+ * rondas distintas, así que un tercer cruce de la misma pareja
+ * nunca es un partido nuevo de otra ronda. La alternativa (contar
+ * el extra como un partido más) es la que rompía el tablero:
+ * inflaba las victorias (un semifinalista salía con 2 y su llave
+ * caía en la columna de la Final) y registraba caídas falsas (el
+ * ganador del global "caía" por haber perdido la ida).
  */
 export function colapsarIdaVuelta(
   partidos: PartidoCamino[],
   opciones?: OpcionesIdaVuelta
 ): PartidoCamino[] {
-  const ordenados = porFecha(partidos);
+  const ordenados = porFecha(deduplicarPartidosCamino(partidos));
 
   // Agrupar por pareja (sin orden) de equipos, en orden cronológico.
   const grupos = new Map<string, PartidoCamino[]>();
@@ -575,7 +660,7 @@ export function colapsarIdaVuelta(
   }
   const lista: Grupo[] = [];
   for (const grupo of grupos.values()) {
-    if (grupo.length === 2) {
+    if (grupo.length >= 2) {
       const [ida, vuelta] = grupo;
       const tIda = tiempoDe(ida);
       const tVuelta = tiempoDe(vuelta);
@@ -584,11 +669,16 @@ export function colapsarIdaVuelta(
         tVuelta !== Number.POSITIVE_INFINITY &&
         Math.abs(tVuelta - tIda) > DIEZ_DIAS_MS
       ) {
-        // No son ida y vuelta de la misma llave (p. ej. el mismo
-        // cruce en fase regular y en liguilla): pasan por separado.
+        // Los dos primeros no son ida y vuelta de la misma llave
+        // (p. ej. el mismo cruce en fase regular y en liguilla):
+        // pasan por separado, como siempre.
         for (const p of grupo) lista.push({ partidos: [p], decision: tiempoDe(p) });
         continue;
       }
+      // Ida y vuelta de la misma llave: los dos primeros
+      // cronológicos mandan y los renglones extra de la pareja se
+      // ignoran (ver la nota de la función: en este cuadro ninguna
+      // pareja se repite en dos rondas).
       lista.push({ partidos: [ida, vuelta], decision: tVuelta });
     } else {
       for (const p of grupo) lista.push({ partidos: [p], decision: tiempoDe(p) });
@@ -728,7 +818,10 @@ export interface InfoLlaveCamino {
  * cuadro (sin colapsar): los dos primeros partidos entre los dos
  * equipos, en orden cronológico, son la ida y la vuelta. Los goles
  * se voltean a la orientación de la llave (lado A primero), sin
- * importar quién fue local en cada partido.
+ * importar quién fue local en cada partido. Antes de elegir, la
+ * pareja se DEDUPLICA (deduplicarPartidosCamino): la alberca trae
+ * el mismo partido repetido desde varias quinielas y sin eso la
+ * misma vuelta se pintaba dos veces, como «ida» y como «vuelta».
  */
 export function infoLlaveCamino(
   nombreA: string,
@@ -747,7 +840,7 @@ export function infoLlaveCamino(
   const claveB = normalizarNombreEquipo(nombreB);
   if (claveA === claveB) return vacia;
 
-  const deLaLlave = porFecha(
+  const deLaLlave = deduplicarPartidosCamino(
     partidos.filter((p) => {
       const l = normalizarNombreEquipo(p.equipoLocal);
       const v = normalizarNombreEquipo(p.equipoVisitante);

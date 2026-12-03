@@ -214,6 +214,14 @@ export function useCeremoniaSorteo(quiniela: any) {
           ...(filasLiguilla || []).filter((p: any) => !idsYa.has(p.id)),
         ];
       }
+      // La alberca repite el MISMO partido real en varias
+      // quinielas (renglones distintos, a veces con marcadores
+      // distintos): cada renglón lleva su prioridad para que al
+      // deduplicar (deduplicarPartidosCamino en caminoFinal.ts)
+      // mande el de ESTA quiniela de sorteo sobre los ajenos.
+      const idsPropios = new Set(
+        (filasPartidos || []).map((p: any) => p.id as string)
+      );
       setPartidos(
         partidosCuadro.map((p: any) => ({
           id: p.id,
@@ -224,6 +232,7 @@ export function useCeremoniaSorteo(quiniela: any) {
           resultadoReal: p.resultado_real,
           esFinal: p.es_final,
           fecha: p.fecha_hora_partido,
+          prioridad: idsPropios.has(p.id) ? 0 : 1,
         }))
       );
 
